@@ -1,0 +1,5 @@
+paho-mqtt>=2.0,<3
+pyserial>=3.3
+ruamel.yaml>=0.17
+# Optional, for the <topic>/sys host statistics
+psutil

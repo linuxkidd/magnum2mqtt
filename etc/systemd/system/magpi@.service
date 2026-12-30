@@ -1,11 +1,35 @@
 [Unit]
-Description=Mangum Power Monitor
+Description=Magnum Power Monitor on %I
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Restart=always
-RestartSec=1
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
 EnvironmentFile=-/etc/default/magpi
-ExecStart=/usr/local/bin/magpi.py $MAGPIOPTS -p /dev/%i
+ExecStart=/usr/local/bin/magpi.py $MAGPIOPTS -p /dev/%I
+
+# Run as an unprivileged, temporary user with access to serial ports only
+DynamicUser=yes
+SupplementaryGroups=dialout
+DevicePolicy=closed
+DeviceAllow=char-ttyUSB rw
+DeviceAllow=char-ttyACM rw
+DeviceAllow=char-ttyS rw
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target

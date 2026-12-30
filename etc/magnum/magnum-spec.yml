@@ -1,7 +1,7 @@
 - name: inverter
   device: Inverter
-  minbytes: 20
-  maxbytes: 22
+  # 16: MS rev 3.9 and earlier, and all ME/RD/MM/MMS.  20-22: MS rev 4.0+ / MSH
+  lengths: [16, 20, 21, 22]
   parameters:
     - byte: 0
       name: Inverter Status
@@ -48,18 +48,14 @@
         144: Open SELCO Thermal Cut Out
         145: AC Breaker CB3 Open
     - byte: 2-3
-      name: DC Voltage
+      name: Inverter DC Voltage
       type: uint16
       unit: V
       scale: 0.1
     - byte: 4-5
-      name: DC Current
-      type: uint16
+      name: Inverter DC Current
+      type: int16
       unit: A
-      alt:
-        comp: gt
-        level: 32768
-        calibrate: -65536
     - byte: 6
       name: AC Output Voltage
       type: uint8
@@ -85,21 +81,20 @@
       type: uint8
       scale: 0.1
     - byte: 11
-      name: Battery Temp
+      name: Inverter Battery Temp
       type: uint8
-      unit: C
+      unit: °C
     - byte: 12
-      name: Transformer Temp
+      name: Inverter Transformer Temp
       type: uint8
-      unit: C
+      unit: °C
     - byte: 13
-      name: FET Temp
+      name: Inverter FET Temp
       type: uint8
-      unit: C
+      unit: °C
     - byte: 14
       name: Inverter Model
       type: uint8
-      calcscale: 1
       values:
         6: MM612
         7: MM612-AE
@@ -140,7 +135,7 @@
         116: MS3748PAEJ
         117: MS4348PE
     - byte: 15
-      name: Stack Mode
+      name: Inverter Stack Mode
       type: uint8
       values:
         0: Standalone Unit
@@ -148,28 +143,17 @@
         2: Parallel Stack - secondary
         4: Series Stack - main
         8: Series Stack - secondary
-      alt:
-        comp: gt
-        level: 128
-        calibrate: -256
+      minlen: 20
     - byte: 16
-      name: AC Input Current
-      type: uint8
+      name: Inverter AC Input Current
+      type: int8
       unit: A
-      alt:
-        comp: gt
-        level: 128
-        calibrate: -256
     - byte: 17
-      name: AC Transformer Current
-      type: uint8
+      name: Inverter AC Transformer Current
+      type: int8
       unit: A
-      alt:
-        comp: gt
-        level: 128
-        calibrate: -256
     - byte: 18-19
-      name: AC Frequency
+      name: Inverter AC Frequency
       type: uint16
       unit: Hz
       scale: 0.1
@@ -249,12 +233,14 @@
         1: Enabled
         2: Test
         4: Enable with Quiet Time
+        5: On
         8: On
     - byte: 9
       name: Low Battery Cut Out
       type: uint8
       unit: V
       scale: 0.1
+      scaled: lbco
     - byte: 10
       name: VAC Cut Out
       type: uint8
@@ -286,7 +272,7 @@
       name: Absorb Time
       type: uint8
       scale: 0.1
-      unit: hr
+      unit: h
 - keyfield: 6
   A0:
     name: Remote A0
@@ -296,7 +282,7 @@
       - byte: 0
         name: Remote Time - Hours
         type: uint8
-        unit: hr
+        unit: h
       - byte: 1
         name: Remote Time - Minutes
         type: uint8
@@ -304,12 +290,12 @@
       - byte: 2
         name: Gen Run Time
         type: uint8
-        unit: hr
+        unit: h
         scale: 0.1
       - byte: 3
         name: Gen Start Temp
         type: uint8
-        unit: F
+        unit: °F
       - byte: 4
         name: Gen Start VDC
         type: uint8
@@ -322,7 +308,7 @@
         values:
           0: Off
           1: 9p-7a
-          2: 9a-8a
+          2: 9p-8a
           3: 9p-9a
           4: 10p-8a
           5: 11p-8a
@@ -335,31 +321,33 @@
         name: Gen Time Start
         type: uint8
         scale: 0.25
-        unit: hr
+        unit: h
       - byte: 1
         name: Gen Time Stop
         type: uint8
         scale: 0.25
-        unit: hr
+        unit: h
       - byte: 2
         name: Gen Stop VDC
         type: uint8
         scale: 0.1
         unit: V
         scaled: 1
+        special:
+          255: Float
       - byte: 3
         name: Gen VDC Start Delay
-        type: uint8
-        unit: sec
+        type: delay
+        unit: s
       - byte: 4
         name: Gen VDC Stop Delay
-        type: uint8
-        unit: sec
+        type: delay
+        unit: s
       - byte: 5
         name: Gen Max Run Time
-        type: unit8
+        type: uint8
         scale: 0.1
-        unit: hr
+        unit: h
   A2:
     name: Remote A2
     device: AGS
@@ -379,16 +367,16 @@
         unit: A
       - byte: 3
         name: Gen Amps Start Delay
-        type: uint8
-        unit: sec
+        type: delay
+        unit: s
       - byte: 4
         name: Gen Amps Stop
         type: uint8
         unit: A
       - byte: 5
-        name: Gen Amps Start Delay
-        type: uint8
-        unit: sec
+        name: Gen Amps Stop Delay
+        type: delay
+        unit: s
   A3:
     name: Remote A3
     device: AGS
@@ -397,13 +385,13 @@
       - byte: 0
         name: Gen Quiet Time Begin
         type: uint8
-        unit: hr
+        unit: h
         scale: 0.25
       - byte: 1
         name: Gen Quiet Time End
         type: uint8
         scale: 0.25
-        unit: hr
+        unit: h
       - byte: 2
         name: Gen Exercise Days
         type: uint8
@@ -411,11 +399,11 @@
         name: Gen Exercise Start Time
         type: uint8
         scale: 0.25
-        unit: hr
+        unit: h
       - byte: 4
         name: Gen Exercise Run Time
         type: uint8
-        unit: hr
+        unit: h
         scale: 0.1
       - byte: 5
         name: Gen Top off
@@ -428,22 +416,12 @@
     parameters:
       - byte: 0
         name: AGS Warm Up
-        type: uint8
-        unit: sec
-        alt:
-          comp: gt
-          level: 127
-          calibrate: -128
-          scale: 60
+        type: delay
+        unit: s
       - byte: 1
         name: AGS Cool down
-        type: uint8
-        unit: sec
-        alt:
-          comp: gt
-          level: 127
-          calibrate: -128
-          scale: 60
+        type: delay
+        unit: s
   "80":
     name: Remote 80
     device: BMK
@@ -452,7 +430,7 @@
       - byte: 0
         name: Remote Time - Hours
         type: uint8
-        unit: hr
+        unit: h
       - byte: 1
         name: Remote Time - Minutes
         type: uint8
@@ -477,7 +455,7 @@
         type: uint8
         unit: Ah
         scale: 10
-  11:
+  "11":
     name: Remote 11
     device: Inverter
     bytes: 7
@@ -546,7 +524,7 @@
         name: PT Unit Number
         bit: 0-2
         type: uint3
-      - byte: 4
+      - byte: 3
         name: PT Packet Number
         bit: 3-7
         type: uint5
@@ -563,29 +541,21 @@
         type: uint8
         unit: V
         scale: 0.1
+        scaled: 1
       - byte: 1
         name: PT Relay Off VDC
         type: uint8
         unit: V
         scale: 0.1
+        scaled: 1
       - byte: 2
         name: PT Relay On Delay
-        type: uint8
-        unit: sec
-        alt:
-          comp: gt
-          level: 127
-          calibrate: -128
-          scale: 60
+        type: delay
+        unit: s
       - byte: 3
         name: PT Relay Off Delay
-        type: uint8
-        unit: sec
-        alt:
-          comp: gt
-          level: 127
-          calibrate: -128
-          scale: 60
+        type: delay
+        unit: s
       - byte: 4
         name: PT Battery Temp Comp
         type: uint8
@@ -593,6 +563,7 @@
         name: PT Power Save Time
         type: uint8
         unit: min
+        bit: 0-5
   C2:
     name: Remote C2
     device: Solar Controller
@@ -603,33 +574,25 @@
         type: uint8
         unit: V
         scale: 0.1
+        scaled: 1
       - byte: 1
         name: PT Alarm Off VDC
         type: uint8
         unit: V
         scale: 0.1
+        scaled: 1
       - byte: 2
         name: PT Alarm On Delay
-        type: uint8
-        unit: sec
-        alt:
-          comp: gt
-          level: 127
-          calibrate: -128
-          scale: 60
+        type: delay
+        unit: s
       - byte: 3
         name: PT Alarm Off Delay
-        type: uint8
-        unit: sec
-        alt:
-          comp: gt
-          level: 127
-          calibrate: -128
-          scale: 60
+        type: delay
+        unit: s
       - byte: 4
         name: PT EQ Done Timer
         type: uint8
-        unit: hr
+        unit: h
         scale: 0.1
       - byte: 5
         bit: 0-6
@@ -666,7 +629,7 @@
       - byte: 3
         name: PT Absorb Time
         type: uint8
-        unit: hr
+        unit: h
         scale: 0.1
       - byte: 4
         name: PT ReBulk Voltage
@@ -720,11 +683,15 @@
       - byte: 3
         name: AGS Temperature
         type: uint8
-        unit: F
+        unit: °F
+        special:
+          250: Too Hot
+          251: Too Cold
+          252: Open
       - byte: 4
         name: Gen Run Time
         type: uint8
-        unit: hr
+        unit: h
         scale: 0.1
       - byte: 5
         name: AGS VDC
@@ -749,8 +716,8 @@
       - byte: 5
         name: Gen Run Total Hours
         type: uint8
-        unit: hr
-  91:
+        unit: h
+  "91":
     name: RTR
     bytes: 2
     parameters:
@@ -766,23 +733,19 @@
       - byte: 1
         name: State of Charge
         type: uint8
-        values:
-          255: Think'n
         unit: "%"
+        special:
+          255: Think'n
       - byte: 2-3
         name: BMK DC Voltage
         type: uint16
         scale: 0.01
+        unit: V
       - byte: 4-5
         name: BMK DC Current
-        type: uint16
+        type: int16
         scale: 0.1
         unit: A
-        alt:
-          comp: gt
-          level: 32768
-          calibrate: -65535
-          scale: 0.1
       - byte: 6-7
         name: BMK Min Volts
         type: uint16
@@ -795,12 +758,8 @@
         scale: 0.01
       - byte: 10-11
         name: BMK Ah Net
-        type: uint16
+        type: int16
         unit: Ah
-        alt:
-          comp: gt
-          level: 32768
-          calibrate: -65536
       - byte: 12-13
         name: BMK Ah Trip
         type: uint16
@@ -830,6 +789,7 @@
       - byte: 1
         name: PT Address
         type: uint8
+        bit: 0-2
       - byte: 2
         bit: 0
         name: PT Off On
@@ -838,18 +798,18 @@
           0: Off
           1: On
       - byte: 2
-        bit: 2-4
+        bit: 1-3
         type: uint3
         name: PT Mode
         values:
-          0: Sleep
+          0: Unknown
           2: Sleep
           3: Float
           4: Bulk
           5: Absorb
           6: EQ
       - byte: 2
-        bit: 5-7
+        bit: 4-7
         name: PT Regulation
         type: uint4
         values:
@@ -886,6 +846,7 @@
           17: Stack Fault 2
           18: Stack Fault 3
           19: High Batt Temp
+        bit: 0-4
       - byte: 4-5
         name: PT Battery Voltage
         type: uint16
@@ -893,7 +854,7 @@
         unit: V
       - byte: 6-7
         name: PT Battery Current
-        type: uint16
+        type: int16
         scale: 0.1
         unit: A
       - byte: 8-9
@@ -905,7 +866,7 @@
         name: PT Charge Time
         type: uint8
         scale: 0.1
-        unit: hr
+        unit: h
       - byte: 11
         name: PT Target Battery Voltage
         type: uint8
@@ -929,24 +890,24 @@
       - byte: 13
         name: PT Battery Temperature
         type: uint8
-        values:
+        unit: °C
+        special:
           255: Shorted
           254: Open
-        unit: C
       - byte: 14
         name: PT Inductor Temperature
         type: uint8
-        values:
+        unit: °C
+        special:
           255: Shorted
           254: Open
-        unit: C
       - byte: 15
         name: PT FET Temperature
         type: uint8
-        values:
+        unit: °C
+        special:
           255: Shorted
           254: Open
-        unit: C
   C2:
     name: PT2
     device: Solar Controller
@@ -955,6 +916,7 @@
       - byte: 1
         name: PT Address
         type: uint8
+        bit: 0-2
       - byte: 2-3
         name: PT Lifetime Energy
         type: uint16
@@ -990,7 +952,7 @@
         name: PT Output Current Rating
         type: uint8
         unit: A
-        scale: 5
+        scale: 1
       - byte: 11
         name: PT Input Voltage Rating
         type: uint8
@@ -1003,63 +965,66 @@
     parameters:
       - byte: 1
         bit: 0-2
-        name: Address
+        name: PT Address
         type: uint8
-      - byte: 1-2
-        bit: 3-15
+      - byte: 2-3
         name: PT Record Number
         type: uint16
-      - byte: 3
+      - byte: 4
         name: PT Daily Energy
         type: uint8
         scale: 0.1
         unit: kWh
-      - byte: 4
+      - byte: 5
         name: PT Max Daily PV Volts
         type: uint8
         unit: V
-      - byte: 5
+      - byte: 6
         name: PT Max Daily PV Volts Time
         type: uint8
         scale: 0.1
-        unit: hr
-      - byte: 6
+        unit: h
+      - byte: 7
         name: PT Max Daily Battery Volts
         type: uint8
         unit: V
-      - byte: 7
+        scale: 0.1
+        scaled: 1
+      - byte: 8
         name: PT Max Daily Battery Volts Time
         type: uint8
         scale: 0.1
-        unit: hr
-      - byte: 8
-        name: PT Min Daily Battery Volts
-        type: unit8
-        unit: V
+        unit: h
       - byte: 9
+        name: PT Min Daily Battery Volts
+        type: uint8
+        unit: V
+        scale: 0.1
+        scaled: 1
+      - byte: 10
         name: PT Min Daily Battery Volts Time
         type: uint8
-        unit: hr
+        unit: h
         scale: 0.1
-      - byte: 10
+      - byte: 11
         name: PT Daily Time Operational
         type: uint8
         scale: 0.1
-        unit: hr
-      - byte: 11
+        unit: h
+      - byte: 12
         name: PT Daily Ah
         type: uint8
         unit: Ah
         scale: 10
-      - byte: 12
+      - byte: 13
         name: PT Peak Daily Power
         type: uint8
         unit: W
         scale: 100
-      - byte: 13
+      - byte: 14
         name: PT Peak Daily Power Time
         type: uint8
-        unit: hr
+        unit: h
         scale: 0.1
   C4:
     name: PT4
@@ -1089,15 +1054,15 @@
       - byte: 5
         name: PT Max Battery Temp
         type: uint8
-        unit: C
+        unit: °C
       - byte: 6
         name: PT Max FET Temp
         type: uint8
-        unit: C
+        unit: °C
       - byte: 7
         name: PT Max Inductor Temp
         type: uint8
-        unit: C
+        unit: °C
   D1:
     name: ACLD
     device: AC Load Distributor
@@ -1148,7 +1113,7 @@
       - byte: 6
         name: ACLD FET Temp
         type: uint8
-        unit: C
+        unit: °C
       - byte: 7
         name: ACLD Version
         type: uint8

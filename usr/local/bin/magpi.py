@@ -5,7 +5,7 @@ by Michael J. Kidd
 https://github.com/linuxkidd/
 
 - Provides decoded packet data to MQTT in JSON format.
-- HomeAssistant Discovery protocol enabled.
+- Optional HomeAssistant MQTT Discovery ( --ha-discovery ).
 
 Includes decode capacity for:
     Magnum inverter/chargers
@@ -19,30 +19,12 @@ Includes decode capacity for:
 
 For command line option help, please run with --help.
 
-'''
-import argparse,array,json,os,queue,re,serial,signal,threading,time
-import ruamel.yaml as yaml
-
-def signal_handler(signal, frame):
-    global t
-    print('SIGINT received.  Terminating.')
-    t.kill_received = True
-    exit(0)
-
-signal.signal(signal.SIGINT, signal_handler)
-
-
-def on_mqtt_connect(client, userdata, flags, rc):
-    if debug>0:
-        print("MQTT Connected with code "+str(rc))
-
-'''
 Magnum Packet Details:
-    RS-485, 19.2kbaud, No stop bit, 8 data bits, 1 stop bit
+    RS-485, 19.2kbaud, No parity, 8 data bits, 1 stop bit
     Packet format:
-        1: Inverter/Charger is primary and sends its data segment once 
+        1: Inverter/Charger is primary and sends its data segment once
            every 100ms
-        2: After Inverter/Charger segment + ~10ms, remote sends its 
+        2: After Inverter/Charger segment + ~10ms, remote sends its
            segment, along with any accessory specific settings that need
            transmitting.
         3: Next, accessories will send a segment. Timing and frequency
@@ -53,326 +35,550 @@ Magnum Packet Details:
     _|inverter |____|remote + acc config |_____|AGS, BMK, RTR, PT or ACLD |__
 
 '''
+import argparse
+import json
+import logging
+import os
+import queue
+import re
+import signal
+import sys
+import threading
+import time
 
-class SerialWatcher(threading.Thread):
-    def __init__(self):
-        threading.Thread.__init__(self)
-        self.kill_received = False
+import serial
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
-    def run(self):
-        pidx=0
-        delta=0
-        print("Synchronizing... ",end="")
-        # We look for the >50ms gap to identify the first byte of 
-        # the inverter packet.
-        while delta<50 and not self.kill_received:
-            start  = time.time()
-            mybyte   = ser.read(1)
-            delta  = round((time.time()-start)*1000,1)
+log = logging.getLogger('magpi')
 
-        print("done")
+# Gap between bytes ( ms ) which starts a new segment within a frame.
+SEGMENT_GAP = 7
+# Gap between bytes ( ms ) which starts a new frame.  The longest documented
+# gap inside a frame is 18ms ( RTR ).  A full frame with a BMK or PT reply
+# only leaves ~45ms idle, so this must sit well below that.
+FRAME_GAP = 30
+# Longest possible sane frame.  Anything longer is line noise.
+MAX_FRAME_BYTES = 256
 
-        pktarr=[[mybyte[0]]]
+REMOTE_BASE_LEN = 14
+REMOTE_FULL_LEN = 21
+REMOTE_OLD_LEN = 16
 
-        while not self.kill_received:
-            #time.sleep(0.0001)
-            start  = time.time()
-            mybyte = ser.read(1)
-            delta  = round((time.time()-start)*1000,1)
-            if delta<7: 
-                # Inter-byte time is < 2ms == inside same packet segment
-                if pidx==1 and len(pktarr[pidx])==14: 
-                    # If in the 'remote' base segment, but we have 14 
-                    # bytes, increment for remote accessory segment
-                    pidx+=1
-                    pktarr.append([])
-                pktarr[pidx].append(mybyte[0])
-            elif delta<=45: 
-                # Inter-byte time is > 2ms but < 45ms, move to next
-                # packet segment
-                pidx+=1
-                pktarr.append([])
-                pktarr[pidx].append(mybyte[0])
-            else: 
-                # Inter-byte time is > 45ms, we're in the next packet 
-                # with the inverter starting its segment
-                q.put(pktarr)
-                pidx=0
-                pktarr=[[mybyte[0]]]
-
-def mqttSend(dpkt):
-    for i in dpkt:
-        if i not in lastMQTT:
-            lastMQTT[i]=0
-        if ( dpkt[i]['pkttime'] - lastMQTT[i] ) > interval:
-            mqttc.publish(topic+"/"+i+"/"+args.port[-1], json.dumps(dpkt[i]),retain=retain)
-            lastMQTT[i] = int(dpkt[i]['pkttime'])
-
-def pkt_decode(pkt):
-    result={}
-    for i in range(len(pkt)):
-        mydata = "".join("{0:02X}".format(x) for x in pkt[i])
-        params = []
-        kfv=""
-        if i<2:
-            decoder = spec[i]
-        else:
-            try:
-                kf = spec[i]['keyfield']
-                kfv = "{0:02X}".format(pkt[i][kf])
-                decoder = spec[i][kfv]
-            except:
-                continue
-
-        try:
-            if len(pkt[i])<decoder['minbytes']:
-                return result
-        except:
-            pass
-
-        try:
-            if len(pkt[i])>decoder['maxbytes']:
-                return result
-        except:
-            pass
-
-        try:
-            if len(pkt[i])!=decoder['bytes']:
-                return result
-        except:
-            pass
-
-        dname=parameterize_string(decoder['name'])
-        result[dname] = {"name":decoder['name'], "pkttime": int(time.time())}
-
-        try:
-            params.extend(decoder['parameters'])
-        except:
-            pass
-
-        for param in params:
-            pname=parameterize_string(param['name'])
-            result[dname][pname]={"name":param['name']}
-            try:
-                mybytes = get_bytes(mydata,param['byte'])
-                myvalue = int(mybytes,16)
-            except:
-                pass
-
-            try:
-                myvalue = get_bits(myvalue,param['bit'])
-                if param['type'][:4] == 'uint':
-                    myvalue = int(myvalue,2)
-            except:
-                pass
+UINT = re.compile(r'uint(\d+)$')
 
 
-            try:
-                result[dname][pname]["unit"] = param["unit"]
-            except:
-                pass
+class SpecError(Exception):
+    pass
 
-            usealt = False
-            try:
-                comp = param['alt']['comp']
-                if comp == "gt" and myvalue  > param['alt']['level']:
-                    usealt = True
-                if comp == "lt" and myvalue  < param['alt']['level']:
-                    usealt = True
-                if comp == "eq" and myvalue == param['alt']['level']:
-                    usealt = True
-                if comp == "le" and myvalue <= param['alt']['level']:
-                    usealt = True
-                if comp == "ge" and myvalue >= param['alt']['level']:
-                    usealt = True
-
-                if usealt:
-                    try:
-                        result[dname][pname]['value'] = param['alt']['value']
-                        pname=parameterize_string(param['alt']['name'])
-                        result[dname][pname]={"name":param['alt']['name']}
-                    except:
-                        pass
-
-                    try:
-                        myvalue += param['alt']['calibrate']
-                    except:
-                        pass
-
-                    try:
-                        myvalue *= param['alt']['scale']
-                        if param['alt']['scale']<1:
-                            # Use the round function to set proper decimal places
-                            # based on the scale factor.
-                            # Example: Scale factor of 0.1 shouldn't yield 10 
-                            #          decimal places.
-                            places  = len("{0:0.0f}".format(1/param['alt']['scale']))-1
-                            myvalue = round(myvalue,places)
-                    except:
-                        pass
-
-                    try:
-                        if param['alt']['scaled']==1:
-                            myvalue *= scalefactor
-                    except:
-                        pass
-
-                    try:
-                        result[dname][pname]['unit'] = param['alt']['unit']
-                    except:
-                        pass
-
-                    try:
-                        result[dname][pname]['value_desc'] = param['alt']['values'][myvalue]
-                    except:
-                        pass
-
-            except:
-                # We get here if there is no 'alt' section for the
-                # parameter
-                pass
-
-            if not usealt:
-                try:
-                    myvalue *= param['scale']
-                    if param['scale']<1:
-                        # Use the round function to set proper decimal places
-                        # based on the scale factor.
-                        # Example: Scale factor of 0.1 shouldn't yield 10 
-                        #          decimal places.
-                        places  = len("{0:0.0f}".format(1/param['scale']))-1
-                        myvalue = round(myvalue,places)
-                except:
-                    pass
-
-                try:
-                    myvalue += param['calibrate']
-                except:
-                    pass
-
-                try:
-                    if param['scaled']==1:
-                        myvalue *= scalefactor
-                except:
-                    pass
-
-                try:
-                    result[dname][pname]['value_desc'] = param['values'][myvalue]
-                except:
-                    pass
-
-            try:
-                if param['calcscale']==1 and 'value_desc' in result[dname][pname]:
-                    scalefactor=int(int("".join(filter( str.isdigit, result[dname][pname]['value_desc'] ))[2:])/12)
-            except:
-                pass
-
-            result[dname][pname]['value'] = myvalue
-    return result
 
 def parameterize_string(string):
-        return string.translate(string.maketrans(' /', '__', '()')).lower()
+    return string.translate(str.maketrans(' /-', '___', '()')).lower()
 
-def get_bytes(mybytes,byterange):
-    try:
-        bset=byterange.split('-')
-        sub_bytes = "".join(mybytes[i:i+2] for i in range(int(bset[0])*2, (int(bset[1])+1)*2, 2))
-    except:
-        sub_bytes = mybytes[ byterange * 2 : ( byterange + 1 ) * 2 ]
 
-    return sub_bytes
+def parse_range(value):
+    '''Turn 4 or "4-5" into (4, 4) or (4, 5).'''
+    first, _, last = str(value).partition('-')
+    return int(first), int(last or first)
 
-def get_bits(mydata,bitrange):
-    if mydata>255:
-        mybits="{0:016b}".format(mydat)
+
+def load_spec(path):
+    with open(path, 'r', encoding='utf-8') as specfile:
+        try:
+            spec = YAML(typ='safe', pure=True).load(specfile)
+        except YAMLError as err:
+            raise SpecError(str(err)) from err
+    check_spec(spec)
+    return spec
+
+
+def spec_segments(spec):
+    for section in spec:
+        if 'keyfield' in section:
+            for key, segment in section.items():
+                if key != 'keyfield':
+                    yield key, segment
+        else:
+            yield None, section
+
+
+def check_spec(spec):
+    '''Fail at startup, rather than publish bad data from a bad spec.'''
+    if not isinstance(spec, list) or len(spec) != 4:
+        raise SpecError('expected 4 sections: inverter, remote, remote accessory, accessory')
+    for key, segment in spec_segments(spec):
+        name = segment['name']
+        if key is not None and not (isinstance(key, str) and re.fullmatch('[0-9A-F]{2}', key)):
+            raise SpecError(f'{name}: key {key!r} must be a quoted 2 digit hex string')
+        size = max(segment.get('lengths', [segment.get('bytes', 0)]))
+        seen = set()
+        for param in segment.get('parameters', []):
+            pname = param['name']
+            if pname in seen:
+                raise SpecError(f'{name}: duplicate parameter {pname}')
+            seen.add(pname)
+            ptype = param['type']
+            if not (UINT.match(ptype) or ptype in ('int8', 'int16', 'bit', 'delay')):
+                raise SpecError(f'{name}: {pname}: unknown type {ptype}')
+            first, last = parse_range(param['byte'])
+            if last < first or last >= size:
+                raise SpecError(f'{name}: {pname}: byte {param["byte"]} is outside the segment')
+            if 'bit' in param:
+                low, high = parse_range(param['bit'])
+                if high < low or high >= (last - first + 1) * 8:
+                    raise SpecError(f'{name}: {pname}: bad bit range {param["bit"]}')
+
+
+def get_raw(data, param):
+    first, last = parse_range(param['byte'])
+    raw = int.from_bytes(data[first:last + 1], 'big')
+    if 'bit' in param:
+        low, high = parse_range(param['bit'])
+        raw = (raw >> low) & ((1 << (high - low + 1)) - 1)
+    elif param['type'] in ('int8', 'int16'):
+        bits = (last - first + 1) * 8
+        if raw >= 1 << (bits - 1):
+            raw -= 1 << bits
+    elif param['type'] == 'delay':
+        # Top bit set: remaining bits are minutes.  Clear: seconds.
+        raw = (raw & 0x7f) * 60 if raw & 0x80 else raw
+    return raw
+
+
+def decimal_places(scale):
+    text = str(scale)
+    return len(text.partition('.')[2]) if '.' in text else 0
+
+
+def voltage_factor(model):
+    '''System voltage as a multiple of 12V.  Ranges are from the protocol doc.'''
+    if model <= 50:
+        return 1
+    if model <= 107:
+        return 2
+    if model < 150:
+        return 4
+    return None
+
+
+class Decoder:
+    def __init__(self, spec):
+        self.inverter, self.remote, self.remote_acc, self.accessory = spec
+        self.inverter_len = None
+        self.factor = None
+        self.warned_model = None
+
+    # -- framing -----------------------------------------------------------
+
+    def _accessory_len(self, buf):
+        segment = self.accessory.get('{0:02X}'.format(buf[0]))
+        return segment['bytes'] if segment else None
+
+    def _split(self, buf, first):
+        '''
+        Split one on-the-wire burst into (kind, bytes) segments, or return
+        None if it's not entirely made of valid ones.  USB buffering can hide
+        the gap between two senders, so a burst may hold more than one.
+        '''
+        if not buf:
+            return []
+        options = []
+        length = self._accessory_len(buf)
+        if length and len(buf) >= length:
+            options.append(('accessory', length))
+        elif first:
+            if len(buf) in self.inverter['lengths']:
+                options.append(('inverter', len(buf)))
+            elif self.inverter_len and len(buf) > self.inverter_len:
+                options.append(('inverter', self.inverter_len))
+        elif buf[0] & 0xf0 == 0:
+            # Only the low 4 bits of the first remote byte are ever used
+            options.extend(('remote', length) for length in (REMOTE_FULL_LEN, REMOTE_OLD_LEN, REMOTE_BASE_LEN)
+                           if len(buf) >= length)
+        for kind, length in options:
+            rest = self._split(buf[length:], False)
+            if rest is not None:
+                return [(kind, buf[:length])] + rest
+        return None
+
+    # -- decoding ----------------------------------------------------------
+
+    def decode_frame(self, bursts):
+        '''Return {"segment" or "segment/unit": data} for one frame.'''
+        result = {}
+        for index, burst in enumerate(bursts):
+            segments = self._split(bytes(burst), index == 0)
+            if segments is None:
+                log.debug('Dropped invalid data: %s', bytes(burst).hex(' '))
+                if index == 0:
+                    # Without a good first segment, the rest can't be trusted
+                    return result
+                continue
+            for kind, data in segments:
+                self._decode_segment(kind, data, result)
+        return result
+
+    def _decode_segment(self, kind, data, result):
+        if kind == 'inverter':
+            self.inverter_len = len(data)
+            model = data[14]
+            self.factor = voltage_factor(model)
+            if self.factor is None and self.warned_model != model:
+                log.warning('Unknown inverter model %d: system voltage dependent values are omitted', model)
+                self.warned_model = model
+            self._add(result, self.inverter, data)
+        elif kind == 'remote':
+            self._add(result, self.remote, data[:REMOTE_BASE_LEN])
+            if len(data) == REMOTE_FULL_LEN:
+                extra = data[REMOTE_BASE_LEN:]
+                segment = self.remote_acc.get('{0:02X}'.format(extra[self.remote_acc['keyfield']]))
+                if segment:
+                    self._add(result, segment, extra)
+        else:
+            self._add(result, self.accessory['{0:02X}'.format(data[0])], data)
+
+    def _add(self, result, segment, data):
+        decoded = {'name': segment['name'], 'pkttime': time.time()}
+        for param in segment.get('parameters', []):
+            self._decode_param(param, data, decoded)
+        add_calculated(decoded)
+
+        key = parameterize_string(segment['name'])
+        for unit in ('pt_address', 'pt_unit_number'):
+            if unit in decoded:
+                key += '/{0}'.format(decoded[unit]['value'])
+                break
+        result[key] = decoded
+
+    def _decode_param(self, param, data, decoded):
+        last = parse_range(param['byte'])[1]
+        if len(data) <= last or len(data) < param.get('minlen', 0):
+            return
+
+        raw = get_raw(data, param)
+        alt = param.get('alt')
+        if alt and raw > alt['level']:
+            # This field holds a different parameter above the given level
+            decoded[parameterize_string(param['name'])] = {
+                'name': param['name'], 'value_desc': alt['value'], 'value': alt['value']}
+            param = alt
+
+        entry = {'name': param['name']}
+        if 'unit' in param:
+            entry['unit'] = param['unit']
+
+        if raw in param.get('special', {}):
+            # A status, not a measurement
+            entry['value_desc'] = param['special'][raw]
+            entry['value'] = None
+        else:
+            value = raw
+            places = 0
+            if 'scale' in param:
+                places = decimal_places(param['scale'])
+                value = round(value * param['scale'], places)
+            if param.get('scaled'):
+                if self.factor is None:
+                    return
+                # Low Battery Cut Out isn't scaled to 12V numbers, but
+                # its 48V values are sent as half of the real one.
+                factor = self.factor
+                if param['scaled'] == 'lbco':
+                    factor = 2 if factor == 4 else 1
+                value = round(value * factor, places)
+            if value in param.get('values', {}):
+                entry['value_desc'] = param['values'][value]
+            entry['value'] = value
+        decoded[parameterize_string(param['name'])] = entry
+
+
+def add_calculated(decoded):
+    '''Add power values which are the product of two others.'''
+    for name, unit, volts, amps in (
+            ('BMK DC Power',      'W',  'bmk_dc_voltage',      'bmk_dc_current'),
+            ('PT Battery Power',  'W',  'pt_battery_voltage',  'pt_battery_current'),
+            ('Inverter DC Power', 'W',  'inverter_dc_voltage', 'inverter_dc_current'),
+            ('Inverter AC In VA', 'VA', 'ac_input_voltage',    'inverter_ac_input_current')):
+        if volts in decoded and amps in decoded:
+            decoded[parameterize_string(name)] = {
+                'name': name, 'unit': unit,
+                'value': round(decoded[volts]['value'] * decoded[amps]['value'], 2)}
+
+
+class SerialWatcher(threading.Thread):
+    '''Collects frames, as lists of bursts, from the serial port.'''
+
+    def __init__(self, port, frames, stop, silence=10, retry=5):
+        super().__init__(name='serial', daemon=True)
+        self.port = port
+        self.frames = frames
+        self.stop = stop
+        self.silence = silence
+        self.retry = retry
+
+    def run(self):
+        while not self.stop.is_set():
+            try:
+                # exclusive: a second reader would steal bytes from this one
+                with serial.Serial(port=self.port, baudrate=19200, bytesize=8,
+                                   timeout=0.05, exclusive=True) as ser:
+                    log.info('Opened %s', self.port)
+                    self.read_frames(ser)
+            except (serial.SerialException, OSError) as err:
+                log.error('Serial port %s: %s. Retrying in %s seconds', self.port, err, self.retry)
+            self.stop.wait(self.retry)
+
+    def read_frames(self, ser):
+        '''Read until stopped, or until the line has gone silent.'''
+        frame = None        # None until the first gap between frames is seen
+        last = time.monotonic()
+        while not self.stop.is_set():
+            data = ser.read(1)
+            now = time.monotonic()
+            gap = (now - last) * 1000
+
+            if gap > FRAME_GAP:
+                if frame:
+                    self.emit(frame)
+                frame = []
+
+            if not data:
+                if now - last > self.silence:
+                    log.warning('No serial data received in %s seconds. Re-opening %s', self.silence, self.port)
+                    return
+                continue
+
+            last = now
+            if frame is None:
+                continue
+            if not frame or gap > SEGMENT_GAP:
+                frame.append(bytearray())
+            frame[-1] += data
+            if sum(map(len, frame)) > MAX_FRAME_BYTES:
+                log.warning('No gaps in serial data, resynchronizing')
+                frame = None
+
+    def emit(self, frame):
+        try:
+            self.frames.put_nowait(frame)
+        except queue.Full:
+            log.warning('Decoder is not keeping up, dropped a frame')
+
+
+class Publisher:
+    def __init__(self, args, password):
+        import paho.mqtt.client as mqtt
+        self.topic = args.topic
+        self.retain = args.retain
+        self.interval = args.interval
+        self.discovery = args.discovery_prefix if args.ha_discovery else None
+        self.status_topic = f'{args.topic}/status'
+        self.last = {}
+        self.discovered = set()
+        self.online = False
+        self.reset = threading.Event()
+
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        self.client.on_connect = self.on_connect
+        self.client.on_disconnect = self.on_disconnect
+        self.client.will_set(self.status_topic, 'offline', qos=1, retain=True)
+        self.client.reconnect_delay_set(1, 30)
+        if args.username:
+            self.client.username_pw_set(args.username, password)
+        if args.tls or args.ca_file:
+            self.client.tls_set(ca_certs=args.ca_file)
+        # connect_async + loop_start: retries the first connection as well as
+        # any lost later on
+        self.client.connect_async(args.broker, port=args.mqtt_port or (8883 if args.tls or args.ca_file else 1883))
+        self.client.loop_start()
+
+    def on_connect(self, client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            log.error('MQTT connection refused: %s', reason_code)
+        else:
+            log.info('MQTT connected')
+            self.reset.set()
+
+    def on_disconnect(self, client, userdata, flags, reason_code, properties):
+        log.warning('MQTT disconnected: %s', reason_code)
+
+    def ready(self):
+        '''True if connected.  Starts from scratch after each new connection.'''
+        if self.reset.is_set():
+            self.reset.clear()
+            self.last.clear()
+            self.discovered.clear()
+            self.online = None
+        return self.client.is_connected()
+
+    def set_online(self, online):
+        '''Online means decoded data is arriving, not just that we're running.'''
+        if self.ready() and online != self.online:
+            self.client.publish(self.status_topic, 'online' if online else 'offline', qos=1, retain=True)
+            self.online = online
+
+    def due(self, key, interval):
+        now = time.monotonic()
+        if key in self.last and now - self.last[key] < interval:
+            return False
+        self.last[key] = now
+        return True
+
+    def send(self, decoded):
+        if not self.ready():
+            return
+        for key, data in decoded.items():
+            if self.due(key, self.interval):
+                if self.discovery:
+                    self.send_discovery(key, data)
+                self.client.publish(f'{self.topic}/{key}', json.dumps(data), retain=self.retain)
+
+    def send_system(self):
+        try:
+            import psutil
+        except ImportError:
+            return
+        if self.ready() and self.due('sys', 60):
+            self.client.publish(f'{self.topic}/sys', json.dumps({
+                'name': 'sysdata',
+                'pkttime': int(time.time()),
+                'cpu_usage': psutil.cpu_percent(),
+                'memory': psutil.virtual_memory()._asdict()}), retain=self.retain)
+
+    def send_discovery(self, key, data):
+        # Remote C0 is the remote polling every possible PT address in turn
+        if key.startswith('remote_c0'):
+            return
+        for field, entry in data.items():
+            if not isinstance(entry, dict) or (key, field) in self.discovered or field.startswith('remote_time'):
+                continue
+            self.discovered.add((key, field))
+            uid, config = discovery_config(self.topic, self.status_topic, key, data['name'], field, entry)
+            self.client.publish(f'{self.discovery}/sensor/{uid}/config', json.dumps(config), retain=True)
+
+    def close(self):
+        self.set_online(False)
+        self.client.disconnect()
+        self.client.loop_stop()
+
+
+UNIT_CLASSES = {'V': 'voltage', 'A': 'current', 'W': 'power', 'VA': 'apparent_power', 'Hz': 'frequency',
+                '°C': 'temperature', '°F': 'temperature', 'kWh': 'energy'}
+
+
+def discovery_config(topic, status_topic, key, segment, field, entry):
+    base = re.sub(r'[^a-zA-Z0-9_]+', '_', topic).lower()
+    slug = key.replace('/', '_')
+    uid = f'{base}_{slug}_{field}'
+    unit = key.partition('/')[2]
+    config = {
+        'name': entry['name'],
+        'unique_id': uid,
+        'state_topic': f'{topic}/{key}',
+        'availability_topic': status_topic,
+        'device': {
+            'identifiers': [f'{base}_{slug}'],
+            'name': f'Magnum {segment}' + (f' {unit}' if unit else ''),
+            'manufacturer': 'Magnum Energy'}}
+    if 'unit' in entry:
+        config['value_template'] = f"{{{{ (value_json.{field} | default({{}})).value }}}}"
+        config['unit_of_measurement'] = entry['unit']
+        if entry['unit'] in UNIT_CLASSES:
+            config['device_class'] = UNIT_CLASSES[entry['unit']]
+        elif field == 'state_of_charge':
+            config['device_class'] = 'battery'
+        # HomeAssistant doesn't allow 'measurement' for energy
+        config['state_class'] = 'total_increasing' if entry['unit'] == 'kWh' else 'measurement'
     else:
-        mybits="{0:08b}".format(mydata)
-    try:
-        bset=bitrange.split('-')
-        sub_bits = mybits[ 7 - int(bset[1]) : 8 - int(bset[0]) ]
-    except:
-        sub_bits = mybits[ 7 - bitrange : 8 - bitrange ]
+        config['value_template'] = (f"{{% set f = value_json.{field} | default({{}}) %}}"
+                                    "{{ f.value_desc | default(f.value) }}")
+    if key.startswith('remote_'):
+        config['entity_category'] = 'diagnostic'
+    return uid, config
 
-    return sub_bits
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description='Publish Magnum Energy network data to MQTT')
+    parser.add_argument("-b", "--broker",   default="",                            help="MQTT Broker to publish to")
+    parser.add_argument("-d", "--debug",    default=0, type=int, choices=[0, 1, 2], help="debug data: 1 = raw frames, 2 = also decoded")
+    parser.add_argument("-i", "--interval", default=1, type=float,                 help="MQTT update interval ( default 1 second )")
+    parser.add_argument("-p", "--port",     default="/dev/ttyUSB0",                help="communications port descriptor, e.g /dev/ttyUSB0 or COM1")
+    parser.add_argument("-r", "--retain",   action='store_true',                   help="MQTT Retain?")
+    parser.add_argument("-s", "--specfile", default="/etc/magnum/magnum-spec.yml", help="Magnum Protocol Spec File")
+    parser.add_argument("-t", "--topic",    default="MAGNUM",                      help="MQTT topic prefix")
+    parser.add_argument("--mqtt-port",      type=int,                              help="MQTT Broker port ( default 1883, or 8883 with TLS )")
+    parser.add_argument("--username",       default=os.environ.get('MAGPI_MQTT_USERNAME'),
+                        help="MQTT username ( or MAGPI_MQTT_USERNAME in the environment ). "
+                             "The password is only read from MAGPI_MQTT_PASSWORD or --password-file")
+    parser.add_argument("--password-file",                                         help="file holding the MQTT password")
+    parser.add_argument("--tls",            action='store_true',                   help="connect to the MQTT Broker with TLS")
+    parser.add_argument("--ca-file",                                               help="CA certificate for the MQTT Broker, implies --tls")
+    parser.add_argument("--stale",          default=30, type=float,                help="report offline after this many seconds without valid data ( default 30 )")
+    parser.add_argument("--ha-discovery",   action='store_true',                   help="publish HomeAssistant MQTT Discovery messages")
+    parser.add_argument("--discovery-prefix", default="homeassistant",             help="HomeAssistant discovery topic prefix")
+    return parser.parse_args(argv)
+
 
 def main():
-
-    def getLine():
-        if q.empty():
-            return
-        packet = q.get()
-        if debug>0:
-            for pidx in range(len(packet)):
-                print(" ".join("{0:02X}".format(x) for x in packet[pidx]),end="|")
-            print("")
-
-        decoded=pkt_decode(packet)
-
-        if debug>1:
-            print(json.dumps(decoded))
-
-        if broker!="":
-            mqttSend(decoded)
-
-    def mainLoop():
-        while True:
-            getLine()
-            time.sleep(0.01)
-
-    mainLoop()
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("-b", "--broker",   default = "",                             help="MQTT Broker to publish to")
-    parser.add_argument("-d", "--debug",    default = 0, type=int, choices=[0, 1, 2], help="debug data")
-    parser.add_argument("-i", "--interval", default = 1, type=int,                    help="MQTT update interval ( default 1 second )")
-    parser.add_argument("-p", "--port",     default = "/dev/ttyUSB0",                 help="commuications port descriptor, e.g /dev/ttyUSB0 or COM1")
-    parser.add_argument("-r", "--retain",   action = 'store_true',                    help="MQTT Retain?")
-    parser.add_argument("-s", "--specfile", default = "/etc/magnum/magnum-spec.yml",  help="Magnum Protocol Spec File")
-    parser.add_argument("-t", "--topic",    default = "MAGNUM",                       help="MQTT topic prefix")
-    args = parser.parse_args()
-
-    broker      = args.broker
-    debug       = args.debug
-    retain      = args.retain
-    topic       = args.topic
-    interval    = args.interval
-
-    lastMQTT    = {}
-    scalefactor=0
-
-    if broker!="":
-        import paho.mqtt.client as mqtt
-        mqttc = mqtt.Client() #create new instance
-        mqttc.on_connect = on_mqtt_connect
-
-        try:
-            mqttc.connect(args.broker, port=1883) #connect to broker
-        except:
-            print("MQTT Broker ( {0:s} ) Connection Failed".format(args.broker))
+    args = parse_args()
+    logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO,
+                        format='%(levelname)s: %(message)s', stream=sys.stderr)
 
     try:
-        ser = serial.Serial(port = args.port,
-                         baudrate = 19200,
-                         bytesize = 8,
-                         timeout = 0.1)
-    except:
-        print('Cannot connect to port {0:s}'.format(args.port))
-        exit()
+        decoder = Decoder(load_spec(args.specfile))
+        password = os.environ.get('MAGPI_MQTT_PASSWORD')
+        if args.password_file:
+            with open(args.password_file, 'r', encoding='utf-8') as pwfile:
+                password = pwfile.read().rstrip('\r\n')
+    except (OSError, SpecError) as err:
+        log.error('%s', err)
+        return 1
 
-    print("Loading Protocol Spec file {}.".format(args.specfile))
-    with open(args.specfile,'r') as specfile:
+    stop = threading.Event()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, lambda *_: stop.set())
+
+    try:
+        publisher = Publisher(args, password) if args.broker else None
+    except (OSError, ValueError) as err:
+        log.error('MQTT setup failed: %s', err)
+        return 1
+
+    frames = queue.Queue(maxsize=100)
+    watcher = SerialWatcher(args.port, frames, stop)
+    watcher.start()
+
+    status = 0
+    last_good = None
+    while not stop.is_set():
+        if not watcher.is_alive():
+            log.error('Serial reader died, exiting')
+            status = 1
+            break
         try:
-            spec=yaml.round_trip_load(specfile)
-        except yaml.YAMLError as err:
-            print(err)
-            exit(1)
+            frame = frames.get(timeout=0.5)
+        except queue.Empty:
+            decoded = {}
         else:
-            if debug>1:
-                print(json.dumps(spec, indent=4))
+            if args.debug > 0:
+                print("|".join(burst.hex(' ').upper() for burst in frame), flush=True)
+            decoded = decoder.decode_frame(frame)
+            if args.debug > 1:
+                print(json.dumps(decoded), flush=True)
 
-    q = queue.Queue()
-    t = SerialWatcher()   # Start receive thread
-    t.start()
+        now = time.monotonic()
+        if decoded:
+            last_good = now
+        if publisher:
+            publisher.set_online(last_good is not None and now - last_good < args.stale)
+            publisher.send(decoded)
+            publisher.send_system()
 
-    main()
+    stop.set()
+    if publisher:
+        publisher.close()
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
