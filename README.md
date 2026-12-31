@@ -71,6 +71,14 @@ The service runs as a temporary, unprivileged user in the `dialout` group. If se
 
 A `null` value means the device sent a status in place of a measurement. `value_desc` has the reason, e.g. `Think'n` or `Shorted`.
 
+### HomeAssistant
+Add `--ha-discovery` to `MAGPIOPTS`, and connect HomeAssistant's MQTT integration to the same broker. Each segment ( and each PT-100 ) becomes a device,
+with a sensor for each of its values. Sensors show as unavailable while `MAGNUM/status` is `offline`.
+
+* Configs are retained at `homeassistant/sensor/magnum/magnum_<segment>_<field>/config`.
+* The remote's clock and its PT-100 polls ( Remote `0xC0` ) aren't announced.
+* If something else already announces these sensors, disable it first. Two publishers will overwrite each other.
+
 ### Upgrading from the 2021 version
 * The last part of each topic is no longer the serial port number, e.g. `MAGNUM/inverter/0` is now `MAGNUM/inverter`.
 * Some fields were renamed, e.g. `dc_voltage` is now `inverter_dc_voltage`.

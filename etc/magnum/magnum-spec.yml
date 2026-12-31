@@ -826,7 +826,7 @@
         name: PT Fault
         type: uint8
         values:
-          0: None
+          0: No Fault
           1: Input Breaker
           2: Output Breaker
           3: PV High Voltage
@@ -1073,7 +1073,7 @@
         name: ACLD Faults
         type: uint8
         values:
-          0: None
+          0: No Fault
           1: High Current
           2: High VAC
           3: High Vout

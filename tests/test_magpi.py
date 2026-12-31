@@ -44,7 +44,8 @@ def frame(*parts):
 
 class DecodeTest(unittest.TestCase):
     def setUp(self):
-        self.decoder = magpi.Decoder(magpi.load_spec(SPEC))
+        self.decoder_spec = magpi.load_spec(SPEC)
+        self.decoder = magpi.Decoder(self.decoder_spec)
 
     def decode(self, *parts):
         return self.decoder.decode_frame(frame(*parts))
@@ -175,10 +176,17 @@ class DecodeTest(unittest.TestCase):
         with self.assertRaises(magpi.SpecError):
             magpi.check_spec(bad)
 
+    def test_no_text_reads_as_unknown(self):
+        # HomeAssistant takes the text "None" to mean that the state is unknown
+        for _, segment in magpi.spec_segments(self.decoder_spec):
+            for param in segment.get('parameters', []):
+                self.assertNotIn('None', param.get('values', {}).values(), param['name'])
+
     def test_discovery(self):
         r = self.acc('C1 01 F3 00 00 F8 02 2D 03 5C 00 7B 10 FF 23 2C')
-        uid, c = magpi.discovery_config('MAGNUM', 'MAGNUM/status', 'pt1/1', 'PT1', 'pt_battery_power', r['pt1/1']['pt_battery_power'])
-        self.assertEqual(uid, 'magnum_pt1_1_pt_battery_power')
+        path, c = magpi.discovery_config('MAGNUM', 'MAGNUM/status', 'pt1/1', 'PT1', 'pt_battery_power', r['pt1/1']['pt_battery_power'])
+        self.assertEqual(path, 'magnum/magnum_pt1_1_pt_battery_power')
+        self.assertEqual(c['unique_id'], 'magnum_pt1_1_pt_battery_power')
         self.assertEqual(c['state_topic'], 'MAGNUM/pt1/1')
         self.assertEqual(c['device_class'], 'power')
         self.assertEqual(c['value_template'], '{{ (value_json.pt_battery_power | default({})).value }}')
@@ -290,7 +298,7 @@ class MqttTest(unittest.TestCase):
         after = {m[1]: m[2] for m in self.collect(2)}
         self.assertIn('MAGNUM/inverter', after)
         self.assertEqual(after['MAGNUM/status'], 'online')
-        self.assertIn('homeassistant/sensor/magnum_bmk_bmk_dc_power/config', after)
+        self.assertIn('homeassistant/sensor/magnum/magnum_bmk_bmk_dc_power/config', after)
 
         bus.quiet.set()
         time.sleep(3)

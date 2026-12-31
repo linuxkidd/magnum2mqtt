@@ -450,11 +450,14 @@ class Publisher:
         if key.startswith('remote_c0'):
             return
         for field, entry in data.items():
-            if not isinstance(entry, dict) or (key, field) in self.discovered or field.startswith('remote_time'):
+            if not isinstance(entry, dict) or (key, field) in self.discovered:
+                continue
+            # The remote's clock, and the address already in the device name
+            if field.startswith('remote_time') or field == 'pt_address':
                 continue
             self.discovered.add((key, field))
-            uid, config = discovery_config(self.topic, self.status_topic, key, data['name'], field, entry)
-            self.client.publish(f'{self.discovery}/sensor/{uid}/config', json.dumps(config), retain=True)
+            path, config = discovery_config(self.topic, self.status_topic, key, data['name'], field, entry)
+            self.client.publish(f'{self.discovery}/sensor/{path}/config', json.dumps(config), retain=True)
 
     def close(self):
         self.set_online(False)
@@ -463,10 +466,12 @@ class Publisher:
 
 
 UNIT_CLASSES = {'V': 'voltage', 'A': 'current', 'W': 'power', 'VA': 'apparent_power', 'Hz': 'frequency',
-                '°C': 'temperature', '°F': 'temperature', 'kWh': 'energy'}
+                '°C': 'temperature', '°F': 'temperature', 'kWh': 'energy',
+                'h': 'duration', 'min': 'duration', 's': 'duration'}
 
 
 def discovery_config(topic, status_topic, key, segment, field, entry):
+    '''Return the discovery topic path ( node/object ) and config of one field.'''
     base = re.sub(r'[^a-zA-Z0-9_]+', '_', topic).lower()
     slug = key.replace('/', '_')
     uid = f'{base}_{slug}_{field}'
@@ -476,6 +481,7 @@ def discovery_config(topic, status_topic, key, segment, field, entry):
         'unique_id': uid,
         'state_topic': f'{topic}/{key}',
         'availability_topic': status_topic,
+        'origin': {'name': 'magpi', 'support_url': 'https://github.com/linuxkidd/magnum2mqtt'},
         'device': {
             'identifiers': [f'{base}_{slug}'],
             'name': f'Magnum {segment}' + (f' {unit}' if unit else ''),
@@ -494,7 +500,7 @@ def discovery_config(topic, status_topic, key, segment, field, entry):
                                     "{{ f.value_desc | default(f.value) }}")
     if key.startswith('remote_'):
         config['entity_category'] = 'diagnostic'
-    return uid, config
+    return f'{base}/{uid}', config
 
 
 def parse_args(argv=None):
