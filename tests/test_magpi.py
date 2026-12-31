@@ -182,6 +182,17 @@ class DecodeTest(unittest.TestCase):
             for param in segment.get('parameters', []):
                 self.assertNotIn('None', param.get('values', {}).values(), param['name'])
 
+    def test_pt_battery_sensor_missing(self):
+        for raw, desc in (('98', 'Not Connected'), ('97', 'Shorted')):
+            r = self.acc(f'C1 01 F3 00 00 F8 02 2D 03 5C 00 7B 10 {raw} 98 97')['pt1/1']
+            self.assertIsNone(r['pt_battery_temperature']['value'])
+            self.assertEqual(r['pt_battery_temperature']['value_desc'], desc)
+            # The other sensors can really be this hot
+            self.assertEqual(r['pt_inductor_temperature']['value'], 152)
+            self.assertEqual(r['pt_fet_temperature']['value'], 151)
+        r = self.acc('C1 01 F3 00 00 F8 02 2D 03 5C 00 7B 10 19 23 2C')['pt1/1']
+        self.assertEqual(r['pt_battery_temperature']['value'], 25)
+
     def test_discovery(self):
         r = self.acc('C1 01 F3 00 00 F8 02 2D 03 5C 00 7B 10 FF 23 2C')
         path, c = magpi.discovery_config('MAGNUM', 'MAGNUM/status', 'pt1/1', 'PT1', 'pt_battery_power', r['pt1/1']['pt_battery_power'])

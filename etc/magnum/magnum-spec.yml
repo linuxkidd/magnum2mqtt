@@ -892,6 +892,9 @@
         type: uint8
         unit: °C
         special:
+          # Per the ME-ARC manual, these two show the state of the sensor
+          151: Shorted
+          152: Not Connected
           255: Shorted
           254: Open
       - byte: 14
