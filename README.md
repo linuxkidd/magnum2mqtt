@@ -37,7 +37,7 @@ or `pip install -r requirements.txt`. paho-mqtt must be version 2. psutil is opt
   ~~~
   # systemctl daemon-reload
   ~~~
-* Modify options in `/etc/default/magpi`. All options are shown by `magpi.py --help`. The main ones:
+* Modify options in `/etc/default/magnum-serial2mqtt`. All options are shown by `magnum-serial2mqtt.py --help`. The main ones:
 
   | Option | Use |
   |---|---|
@@ -45,20 +45,20 @@ or `pip install -r requirements.txt`. paho-mqtt must be version 2. psutil is opt
   | `-r` | Retain messages |
   | `-i INTERVAL` | Update interval in seconds, default 1 |
   | `-t TOPIC` | Topic prefix, default `MAGNUM` |
-  | `--username`, `--password-file` | MQTT login. The username and password can also be set with `MAGPI_MQTT_USERNAME` and `MAGPI_MQTT_PASSWORD` in `/etc/default/magpi` |
+  | `--username`, `--password-file` | MQTT login. The username and password can also be set with `MAGNUM_MQTT_USERNAME` and `MAGNUM_MQTT_PASSWORD` in `/etc/default/magnum-serial2mqtt` |
   | `--tls`, `--ca-file` | Use TLS |
   | `--ha-discovery` | Publish HomeAssistant MQTT Discovery messages |
   | `--stale SECONDS` | Report offline after this long without valid data, default 30 |
   | `-d 1`, `-d 2` | Print raw frames, or raw and decoded frames |
 
-* If you set a password there, protect the file: `chmod 600 /etc/default/magpi`
+* If you set a password there, protect the file: `chmod 600 /etc/default/magnum-serial2mqtt`
 * Enable & Start the service, specifying the proper RS-485 serial device ( e.g. `ttyUSB0` )
   ~~~
-  # systemctl enable --now magpi@ttyUSB0
+  # systemctl enable --now magnum-serial2mqtt@ttyUSB0
   ~~~
   or, to use a name which doesn't change between boots:
   ~~~
-  # systemctl enable --now "magpi@$(systemd-escape serial/by-id/usb-1a86_USB_Serial-if00-port0)"
+  # systemctl enable --now "magnum-serial2mqtt@$(systemd-escape serial/by-id/usb-1a86_USB_Serial-if00-port0)"
   ~~~
 
 The service runs as a temporary, unprivileged user in the `dialout` group. If serial ports belong to another group on your system, change `SupplementaryGroups` in the unit.
@@ -72,12 +72,21 @@ The service runs as a temporary, unprivileged user in the `dialout` group. If se
 A `null` value means the device sent a status in place of a measurement. `value_desc` has the reason, e.g. `Think'n` or `Shorted`.
 
 ### HomeAssistant
-Add `--ha-discovery` to `MAGPIOPTS`, and connect HomeAssistant's MQTT integration to the same broker. Each segment ( and each PT-100 ) becomes a device,
+Add `--ha-discovery` to `MAGNUM_SERIAL2MQTT_OPTS`, and connect HomeAssistant's MQTT integration to the same broker. Each segment ( and each PT-100 ) becomes a device,
 with a sensor for each of its values. Sensors show as unavailable while `MAGNUM/status` is `offline`.
 
 * Configs are retained at `homeassistant/sensor/magnum/magnum_<segment>_<field>/config`.
 * The remote's clock and its PT-100 polls ( Remote `0xC0` ) aren't announced.
 * If something else already announces these sensors, disable it first. Two publishers will overwrite each other.
+
+### Upgrading from `magpi`
+This project's script and service were named `magpi` before. To switch:
+* Stop and disable the old service, e.g. `systemctl disable --now magpi@ttyUSB0`. Two services can't share a serial port.
+* Move your options from `/etc/default/magpi` to `/etc/default/magnum-serial2mqtt`, and rename the variables:
+  `MAGPIOPTS` is now `MAGNUM_SERIAL2MQTT_OPTS`, and `MAGPI_MQTT_*` is now `MAGNUM_MQTT_*`.
+* Enable the new service as shown above, then remove the old `magpi.py`, `magpi@.service` and `/etc/default/magpi`.
+
+MQTT topics and HomeAssistant entities are unchanged.
 
 ### Upgrading from the 2021 version
 * The last part of each topic is no longer the serial port number, e.g. `MAGNUM/inverter/0` is now `MAGNUM/inverter`.

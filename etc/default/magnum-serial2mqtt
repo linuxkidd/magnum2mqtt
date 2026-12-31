@@ -1,0 +1,13 @@
+#
+# Options for /usr/local/bin/magnum-serial2mqtt.py
+#
+# See 'magnum-serial2mqtt.py --help' for all options.
+#
+# If a MQTT password is set below, make this file readable by root only:
+#   chmod 600 /etc/default/magnum-serial2mqtt
+#
+
+MAGNUM_SERIAL2MQTT_OPTS="-b localhost -r"
+
+#MAGNUM_MQTT_USERNAME=magnum-serial2mqtt
+#MAGNUM_MQTT_PASSWORD=

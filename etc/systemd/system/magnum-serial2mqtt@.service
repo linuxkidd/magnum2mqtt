@@ -8,8 +8,8 @@ StartLimitIntervalSec=0
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
-EnvironmentFile=-/etc/default/magpi
-ExecStart=/usr/local/bin/magpi.py $MAGPIOPTS -p /dev/%I
+EnvironmentFile=-/etc/default/magnum-serial2mqtt
+ExecStart=/usr/local/bin/magnum-serial2mqtt.py $MAGNUM_SERIAL2MQTT_OPTS -p /dev/%I
 
 # Run as an unprivileged, temporary user with access to serial ports only
 DynamicUser=yes

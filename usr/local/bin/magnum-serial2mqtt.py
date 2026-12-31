@@ -50,7 +50,7 @@ import serial
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-log = logging.getLogger('magpi')
+log = logging.getLogger('magnum-serial2mqtt')
 
 # Gap between bytes ( ms ) which starts a new segment within a frame.
 SEGMENT_GAP = 7
@@ -481,7 +481,7 @@ def discovery_config(topic, status_topic, key, segment, field, entry):
         'unique_id': uid,
         'state_topic': f'{topic}/{key}',
         'availability_topic': status_topic,
-        'origin': {'name': 'magpi', 'support_url': 'https://github.com/linuxkidd/magnum2mqtt'},
+        'origin': {'name': 'magnum-serial2mqtt', 'support_url': 'https://github.com/linuxkidd/magnum2mqtt'},
         'device': {
             'identifiers': [f'{base}_{slug}'],
             'name': f'Magnum {segment}' + (f' {unit}' if unit else ''),
@@ -513,9 +513,9 @@ def parse_args(argv=None):
     parser.add_argument("-s", "--specfile", default="/etc/magnum/magnum-spec.yml", help="Magnum Protocol Spec File")
     parser.add_argument("-t", "--topic",    default="MAGNUM",                      help="MQTT topic prefix")
     parser.add_argument("--mqtt-port",      type=int,                              help="MQTT Broker port ( default 1883, or 8883 with TLS )")
-    parser.add_argument("--username",       default=os.environ.get('MAGPI_MQTT_USERNAME'),
-                        help="MQTT username ( or MAGPI_MQTT_USERNAME in the environment ). "
-                             "The password is only read from MAGPI_MQTT_PASSWORD or --password-file")
+    parser.add_argument("--username",       default=os.environ.get('MAGNUM_MQTT_USERNAME'),
+                        help="MQTT username ( or MAGNUM_MQTT_USERNAME in the environment ). "
+                             "The password is only read from MAGNUM_MQTT_PASSWORD or --password-file")
     parser.add_argument("--password-file",                                         help="file holding the MQTT password")
     parser.add_argument("--tls",            action='store_true',                   help="connect to the MQTT Broker with TLS")
     parser.add_argument("--ca-file",                                               help="CA certificate for the MQTT Broker, implies --tls")
@@ -532,7 +532,7 @@ def main():
 
     try:
         decoder = Decoder(load_spec(args.specfile))
-        password = os.environ.get('MAGPI_MQTT_PASSWORD')
+        password = os.environ.get('MAGNUM_MQTT_PASSWORD')
         if args.password_file:
             with open(args.password_file, 'r', encoding='utf-8') as pwfile:
                 password = pwfile.read().rstrip('\r\n')

@@ -17,11 +17,11 @@ import tty
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / 'usr/local/bin/magpi.py'
+SCRIPT = ROOT / 'usr/local/bin/magnum-serial2mqtt.py'
 SPEC = ROOT / 'etc/magnum/magnum-spec.yml'
-_modspec = importlib.util.spec_from_file_location('magpi', SCRIPT)
-magpi = importlib.util.module_from_spec(_modspec)
-_modspec.loader.exec_module(magpi)
+_modspec = importlib.util.spec_from_file_location('magnum-serial2mqtt', SCRIPT)
+serial2mqtt = importlib.util.module_from_spec(_modspec)
+_modspec.loader.exec_module(serial2mqtt)
 
 INVERTER = '40 00 00 FA FF F6 78 78 01 00 0B 19 14 14 67 00 FB 00 02 58'
 REMOTE = '00 00 28 91 64 14 28 06 00 C0 9B 84 0C 14'
@@ -44,8 +44,8 @@ def frame(*parts):
 
 class DecodeTest(unittest.TestCase):
     def setUp(self):
-        self.decoder_spec = magpi.load_spec(SPEC)
-        self.decoder = magpi.Decoder(self.decoder_spec)
+        self.decoder_spec = serial2mqtt.load_spec(SPEC)
+        self.decoder = serial2mqtt.Decoder(self.decoder_spec)
 
     def decode(self, *parts):
         return self.decoder.decode_frame(frame(*parts))
@@ -119,7 +119,7 @@ class DecodeTest(unittest.TestCase):
             self.assertEqual(r['low_battery_cut_out']['value'], 38.4 if factor == 4 else 19.2, name)
 
     def test_unknown_model_omits_scaled(self):
-        with self.assertLogs('magpi', 'WARNING'):
+        with self.assertLogs('magnum-serial2mqtt', 'WARNING'):
             r = self.decode(INVERTER.replace(' 67 ', ' C8 '), REMOTE)['remote_base']
         self.assertNotIn('float_voltage', r)
         self.assertIn('shore_current', r)
@@ -161,24 +161,24 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(set(self.acc('C1 00 11')), {'inverter', 'remote_base'})
 
     def test_16_bit_fields(self):
-        self.assertEqual(magpi.get_raw(b'\x12\x34', {'byte': '0-1', 'bit': '3-15', 'type': 'uint16'}), 0x1234 >> 3)
+        self.assertEqual(serial2mqtt.get_raw(b'\x12\x34', {'byte': '0-1', 'bit': '3-15', 'type': 'uint16'}), 0x1234 >> 3)
 
     def test_spec_validation(self):
         def spec(**change):
-            s = magpi.load_spec(SPEC)
+            s = serial2mqtt.load_spec(SPEC)
             s[0]['parameters'][0].update(change)
             return s
         for change in ({'type': 'unit8'}, {'byte': 40}, {'name': 'Inverter Fault'}, {'bit': '3-9'}):
-            with self.assertRaises(magpi.SpecError):
-                magpi.check_spec(spec(**change))
-        bad = magpi.load_spec(SPEC)
+            with self.assertRaises(serial2mqtt.SpecError):
+                serial2mqtt.check_spec(spec(**change))
+        bad = serial2mqtt.load_spec(SPEC)
         bad[2][11] = bad[2].pop('11')
-        with self.assertRaises(magpi.SpecError):
-            magpi.check_spec(bad)
+        with self.assertRaises(serial2mqtt.SpecError):
+            serial2mqtt.check_spec(bad)
 
     def test_no_text_reads_as_unknown(self):
         # HomeAssistant takes the text "None" to mean that the state is unknown
-        for _, segment in magpi.spec_segments(self.decoder_spec):
+        for _, segment in serial2mqtt.spec_segments(self.decoder_spec):
             for param in segment.get('parameters', []):
                 self.assertNotIn('None', param.get('values', {}).values(), param['name'])
 
@@ -195,7 +195,7 @@ class DecodeTest(unittest.TestCase):
 
     def test_discovery(self):
         r = self.acc('C1 01 F3 00 00 F8 02 2D 03 5C 00 7B 10 FF 23 2C')
-        path, c = magpi.discovery_config('MAGNUM', 'MAGNUM/status', 'pt1/1', 'PT1', 'pt_battery_power', r['pt1/1']['pt_battery_power'])
+        path, c = serial2mqtt.discovery_config('MAGNUM', 'MAGNUM/status', 'pt1/1', 'PT1', 'pt_battery_power', r['pt1/1']['pt_battery_power'])
         self.assertEqual(path, 'magnum/magnum_pt1_1_pt_battery_power')
         self.assertEqual(c['unique_id'], 'magnum_pt1_1_pt_battery_power')
         self.assertEqual(c['state_topic'], 'MAGNUM/pt1/1')
@@ -240,9 +240,9 @@ class SerialTest(unittest.TestCase):
         bus = Bus()
         self.addCleanup(bus.close)
         frames, stop = queue.Queue(), threading.Event()
-        watcher = magpi.SerialWatcher(bus.port, frames, stop, silence=0.5, retry=0.1)
+        watcher = serial2mqtt.SerialWatcher(bus.port, frames, stop, silence=0.5, retry=0.1)
         bus.quiet.set()
-        with self.assertLogs('magpi', 'INFO') as logs:
+        with self.assertLogs('magnum-serial2mqtt', 'INFO') as logs:
             watcher.start()
             time.sleep(1.2)         # silent at startup, long enough to re-open
             for _ in range(2):
@@ -269,7 +269,7 @@ class MqttTest(unittest.TestCase):
         return proc
 
     def collect(self, seconds, *extra):
-        out = subprocess.run(['mosquitto_sub', '-h', '127.0.0.1', '-p', str(self.port), '-u', 'magpi', '-P', 'secret', '-t', '#',
+        out = subprocess.run(['mosquitto_sub', '-h', '127.0.0.1', '-p', str(self.port), '-u', 'magnum-serial2mqtt', '-P', 'secret', '-t', '#',
                               '-W', str(seconds), '-F', '%r %t %p', *extra], capture_output=True, text=True).stdout
         return [line.split(' ', 2) for line in out.splitlines()]
 
@@ -279,7 +279,7 @@ class MqttTest(unittest.TestCase):
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             self.port = s.getsockname()[1]
-        subprocess.run(['mosquitto_passwd', '-b', '-c', str(tmp / 'pw'), 'magpi', 'secret'], check=True, capture_output=True)
+        subprocess.run(['mosquitto_passwd', '-b', '-c', str(tmp / 'pw'), 'magnum-serial2mqtt', 'secret'], check=True, capture_output=True)
         self.conf = tmp / 'm.conf'
         self.conf.write_text(f'listener {self.port} 127.0.0.1\nallow_anonymous false\npassword_file {tmp}/pw\n')
         bus = Bus()
@@ -287,8 +287,8 @@ class MqttTest(unittest.TestCase):
 
         # The broker isn't up yet: the first connection must be retried too
         app = subprocess.Popen([sys.executable, str(SCRIPT), '-b', '127.0.0.1', '--mqtt-port', str(self.port), '-r', '-s', str(SPEC),
-                                '-p', bus.port, '--username', 'magpi', '--ha-discovery', '--stale', '2'],
-                               env={**os.environ, 'MAGPI_MQTT_PASSWORD': 'secret'}, stderr=subprocess.PIPE, text=True)
+                                '-p', bus.port, '--username', 'magnum-serial2mqtt', '--ha-discovery', '--stale', '2'],
+                               env={**os.environ, 'MAGNUM_MQTT_PASSWORD': 'secret'}, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: (app.kill(), app.wait(), app.stderr.close()))
         time.sleep(1.5)
         broker = self.start_broker()
