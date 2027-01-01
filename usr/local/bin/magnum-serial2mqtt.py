@@ -61,6 +61,14 @@ FRAME_GAP = 30
 # Longest possible sane frame.  Anything longer is line noise.
 MAX_FRAME_BYTES = 256
 
+# The protocol has no checksum, so a misaligned burst can look valid.  Only
+# trust what repeats: consecutive frames needed to accept an inverter model...
+MODEL_CONFIRM = 10
+# ...and sightings needed, within this many seconds, to accept a new segment.
+# The slowest known ones repeat about every 20 seconds.
+SEGMENT_CONFIRM = 3
+SEGMENT_WINDOW = 120
+
 REMOTE_BASE_LEN = 14
 REMOTE_FULL_LEN = 21
 REMOTE_OLD_LEN = 16
@@ -162,11 +170,51 @@ def voltage_factor(model):
 
 
 class Decoder:
-    def __init__(self, spec):
+    def __init__(self, spec, model_confirm=MODEL_CONFIRM, segment_confirm=SEGMENT_CONFIRM):
         self.inverter, self.remote, self.remote_acc, self.accessory = spec
+        self.model_confirm = model_confirm
+        self.segment_confirm = segment_confirm
         self.inverter_len = None
         self.factor = None
-        self.warned_model = None
+        self.model = None
+        self.candidate = None       # a model which isn't accepted yet...
+        self.candidate_count = 0    # ...and its number of consecutive frames
+        self.confirmed = set()
+        self.sightings = {}         # times at which unconfirmed segments were seen
+
+    # -- plausibility ------------------------------------------------------
+
+    def _check_model(self, model):
+        '''True if this is the established inverter model.'''
+        if model == self.model:
+            self.candidate = None
+            return True
+        if model != self.candidate:
+            self.candidate = model
+            self.candidate_count = 0
+        self.candidate_count += 1
+        if self.candidate_count < self.model_confirm:
+            log.debug('Dropped frame: inverter model %d is not confirmed', model)
+            return False
+        self.model = model
+        self.candidate = None
+        self.factor = voltage_factor(model)
+        if self.factor is None:
+            log.warning('Unknown inverter model %d: system voltage dependent values are omitted', model)
+        return True
+
+    def _check_segment(self, key):
+        '''True once a segment has been seen often enough to be real.'''
+        if key in self.confirmed:
+            return True
+        now = time.monotonic()
+        seen = [t for t in self.sightings.get(key, []) if now - t < SEGMENT_WINDOW] + [now]
+        if len(seen) < self.segment_confirm:
+            self.sightings[key] = seen
+            return False
+        self.sightings.pop(key, None)
+        self.confirmed.add(key)
+        return True
 
     # -- framing -----------------------------------------------------------
 
@@ -184,13 +232,14 @@ class Decoder:
             return []
         options = []
         length = self._accessory_len(buf)
-        if length and len(buf) >= length:
-            options.append(('accessory', length))
-        elif first:
+        if first:
+            # A frame always starts with the inverter
             if len(buf) in self.inverter['lengths']:
                 options.append(('inverter', len(buf)))
             elif self.inverter_len and len(buf) > self.inverter_len:
                 options.append(('inverter', self.inverter_len))
+        elif length and len(buf) >= length:
+            options.append(('accessory', length))
         elif buf[0] & 0xf0 == 0:
             # Only the low 4 bits of the first remote byte are ever used
             options.extend(('remote', length) for length in (REMOTE_FULL_LEN, REMOTE_OLD_LEN, REMOTE_BASE_LEN)
@@ -214,18 +263,15 @@ class Decoder:
                     # Without a good first segment, the rest can't be trusted
                     return result
                 continue
+            if index == 0 and not self._check_model(segments[0][1][14]):
+                return result
             for kind, data in segments:
                 self._decode_segment(kind, data, result)
-        return result
+        return {key: data for key, data in result.items() if self._check_segment(key)}
 
     def _decode_segment(self, kind, data, result):
         if kind == 'inverter':
             self.inverter_len = len(data)
-            model = data[14]
-            self.factor = voltage_factor(model)
-            if self.factor is None and self.warned_model != model:
-                log.warning('Unknown inverter model %d: system voltage dependent values are omitted', model)
-                self.warned_model = model
             self._add(result, self.inverter, data)
         elif kind == 'remote':
             self._add(result, self.remote, data[:REMOTE_BASE_LEN])

@@ -15,6 +15,7 @@ import threading
 import time
 import tty
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'usr/local/bin/magnum-serial2mqtt.py'
@@ -45,7 +46,8 @@ def frame(*parts):
 class DecodeTest(unittest.TestCase):
     def setUp(self):
         self.decoder_spec = serial2mqtt.load_spec(SPEC)
-        self.decoder = serial2mqtt.Decoder(self.decoder_spec)
+        # Most tests are about decoding a single frame, so accept it at once
+        self.decoder = serial2mqtt.Decoder(self.decoder_spec, model_confirm=1, segment_confirm=1)
 
     def decode(self, *parts):
         return self.decoder.decode_frame(frame(*parts))
@@ -159,6 +161,44 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(self.decode('00 01 02'), {})
         self.assertEqual(set(self.decode(INVERTER, '00 01 02')), {'inverter'})
         self.assertEqual(set(self.acc('C1 00 11')), {'inverter', 'remote_base'})
+
+    def established(self):
+        self.decoder = serial2mqtt.Decoder(self.decoder_spec)
+        for _ in range(12):
+            result = self.decode(INVERTER, REMOTE)
+        self.assertEqual(set(result), {'inverter', 'remote_base'})
+
+    def test_model_must_repeat(self):
+        self.decoder = serial2mqtt.Decoder(self.decoder_spec)
+        for _ in range(9):
+            self.assertEqual(self.decode(INVERTER, REMOTE), {})
+        self.established()
+        # Frames with another model, known or not, are dropped
+        for model in ('C1', 'FF', 'F3', '69'):
+            self.assertEqual(self.decode(INVERTER.replace(' 67 ', f' {model} '), REMOTE), {})
+            self.assertEqual(set(self.decode(INVERTER, REMOTE)), {'inverter', 'remote_base'})
+        # ...unless the inverter was really replaced
+        for _ in range(10):
+            result = self.decode(INVERTER.replace(' 67 ', ' 73 '), REMOTE)
+        self.assertEqual(result['inverter']['inverter_model']['value_desc'], 'MS4448PAE')
+        self.assertEqual(result['remote_base']['float_voltage']['value'], 52.8)
+
+    def test_new_segment_must_repeat(self):
+        self.established()
+        ags = 'A1 20 00 00 F5 00'
+        with unittest.mock.patch.object(serial2mqtt.time, 'monotonic') as clock:
+            # Too far apart
+            for clock.return_value in (1000, 1100, 1200):
+                self.assertNotIn('ags1', self.decode(INVERTER, REMOTE, ags))
+            # A real one, and it then stays accepted
+            clock.return_value = 1210
+            self.assertIn('ags1', self.decode(INVERTER, REMOTE, ags))
+            clock.return_value = 9000
+            self.assertIn('ags1', self.decode(INVERTER, REMOTE, ags))
+
+    def test_frame_starts_with_inverter(self):
+        self.assertEqual(self.decode('A1 20 00 00 F5 00'), {})
+        self.assertEqual(self.decode('A1 20 00 00 F5 00', INVERTER), {})
 
     def test_16_bit_fields(self):
         self.assertEqual(serial2mqtt.get_raw(b'\x12\x34', {'byte': '0-1', 'bit': '3-15', 'type': 'uint16'}), 0x1234 >> 3)
